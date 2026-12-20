@@ -19,12 +19,12 @@ import { latToTileY, lonToTileX, pickTileZoom, TILE_SIZE, type TileBBox } from '
 export const TERRARIUM_URL =
 	'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 export const TERRARIUM_MAX_ZOOM = 13;
-// A DEM grid is coarse (~24 cells across); 2 tiles per axis (≤ ~9 fetches
-// after floor/ceil) gives far more resolution than the mesh can show.
-export const DEM_TILES_PER_AXIS = 2;
+// Source resolution for the vertex grid: up to 3 tiles per axis (≤ 16
+// fetches after floor/ceil) keeps a few DEM pixels per mesh cell.
+export const DEM_TILES_PER_AXIS = 3;
 // Mesh density: cells along the longer Mercator axis.
-export const GRID_CELLS_LONG = 24;
-export const GRID_CELLS_MIN = 4;
+export const GRID_CELLS_LONG = 96;
+export const GRID_CELLS_MIN = 16;
 
 // Hillshade light: sun in the NW at 45° altitude (cartographic convention).
 export const SHADE_AZIMUTH_RAD = (315 * Math.PI) / 180;
@@ -117,16 +117,63 @@ export function gridFromPixels(
 	return { w, h, bbox, ele, minEle, maxEle };
 }
 
-// Elevation lookup at (lat, lon), clamped to the grid. The row coordinate
-// goes through Mercator (rows are Mercator-uniform). Interpolation is over
-// the TRIANGULATED cell surface — the same NE–SW diagonal split the terrain
-// mesh renders (terrain.ts cellTriangles) — NOT bilinear: inside a cell the
-// two differ by up to a quarter of the cross-diagonal elevation difference,
-// and the visibility test must see exactly the surface that's drawn.
-export function demEleAt(grid: DemGrid, lat: number, lon: number): number {
-	const { w, h, bbox, ele } = grid;
+// The mesh triangle under (lat, lon), clamped to the grid: its three vertex
+// indices into `ele` and their barycentric weights. The row coordinate goes
+// through Mercator (rows are Mercator-uniform). Cells split on the NE–SW
+// diagonal — the same split the terrain mesh renders (terrainGl.ts) — NOT
+// bilinear: inside a cell the two differ by up to a quarter of the
+// cross-diagonal elevation difference, and everything that reasons about
+// the surface must see exactly the surface that's drawn.
+export type DemTriangle = {
+	i0: number;
+	i1: number;
+	i2: number;
+	w0: number;
+	w1: number;
+	w2: number;
+};
+
+export function demTriangleAt(grid: DemGrid, lat: number, lon: number): DemTriangle {
+	const { w, h, bbox } = grid;
 	const yTop = latToTileY(bbox.maxLat, 0);
 	const yBot = latToTileY(bbox.minLat, 0);
+	const u = ((lon - bbox.minLon) / (bbox.maxLon - bbox.minLon)) * (w - 1);
+	const v = ((latToTileY(lat, 0) - yTop) / (yBot - yTop)) * (h - 1);
+	const cu = Math.min(Math.max(u, 0), w - 1);
+	const cv = Math.min(Math.max(v, 0), h - 1);
+	let c0 = Math.floor(cu);
+	let r0 = Math.floor(cv);
+	if (c0 >= w - 1) c0 = w - 2 >= 0 ? w - 2 : 0;
+	if (r0 >= h - 1) r0 = h - 2 >= 0 ? h - 2 : 0;
+	const c1 = Math.min(c0 + 1, w - 1);
+	const r1 = Math.min(r0 + 1, h - 1);
+	const a = cu - c0; // 0 at west edge, 1 at east
+	const b = cv - r0; // 0 at north edge, 1 at south
+	const NE = r0 * w + c1;
+	const SW = r1 * w + c0;
+	if (a + b <= 1) {
+		return { i0: r0 * w + c0, i1: NE, i2: SW, w0: 1 - a - b, w1: a, w2: b };
+	}
+	return { i0: r1 * w + c1, i1: NE, i2: SW, w0: a + b - 1, w1: 1 - b, w2: 1 - a };
+}
+
+// Elevation of the triangulated surface at (lat, lon). Same math as
+// demTriangleAt, inlined — this is the hot path of the visibility march.
+// The grid's Mercator row extent, memoized for the last grid seen — the
+// march calls demEleAt thousands of times per frame on one grid.
+let memoGrid: DemGrid | null = null;
+let memoYTop = 0;
+let memoYBot = 0;
+
+export function demEleAt(grid: DemGrid, lat: number, lon: number): number {
+	const { w, h, bbox, ele } = grid;
+	if (grid !== memoGrid) {
+		memoGrid = grid;
+		memoYTop = latToTileY(bbox.maxLat, 0);
+		memoYBot = latToTileY(bbox.minLat, 0);
+	}
+	const yTop = memoYTop;
+	const yBot = memoYBot;
 	const u = ((lon - bbox.minLon) / (bbox.maxLon - bbox.minLon)) * (w - 1);
 	const v = ((latToTileY(lat, 0) - yTop) / (yBot - yTop)) * (h - 1);
 	const cu = Math.min(Math.max(u, 0), w - 1);

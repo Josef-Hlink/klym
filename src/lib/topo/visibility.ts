@@ -51,7 +51,7 @@ export const MIN_ISLAND_M = 150;
 // The near skip is SMALL and constant: about one DEM cell (floored in
 // metres for tiny segments). It only exists to absorb sub-cell DEM
 // roughness right next to the road (benches and cuts the coarse grid
-// can't resolve) — the 10 m float plus CLEAR_M need a little help at
+// can't resolve) — the float plus CLEAR_M need a little help at
 // the grid's resolution limit. It must NOT scale with pitch or relief:
 // a route on its camera-facing slope needs no protection at all (along
 // the view ray the terrain falls away while the ray climbs — the
@@ -63,8 +63,8 @@ export const NEAR_SKIP_MIN_M = 150;
 
 type VisPoint = { lat: number; lon: number; ele: number; cumDistM: number };
 
-// true = visible. `points` carry RENDER elevations (terrain + float), so
-// the test compares the same surface the mesh draws.
+// true = visible. `points` are the route at its GPS elevations and `grid`
+// the terrain seated under it (conform.ts) — the surface the mesh draws.
 export function computeVisibility(
 	points: readonly VisPoint[],
 	grid: DemGrid,

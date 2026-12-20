@@ -354,21 +354,24 @@ hover, tile fetch); all the math lives under `src/lib/topo/`
 tests). **See `src/lib/topo/CLAUDE.md` for the module map and in-dir
 conventions.**
 
-The painter is a single `<canvas>` 2D renderer: `scene.ts` reifies the
-paint order as a tested op list from the derived geometry (numeric
-`pts`/`verts`/`quads`, viewBox units), `paint.ts` executes it with the
-view transform baked into the CTM (stroke widths/dashes stay in viewBox
-units), and the terrain mesh draws on an offscreen layer composited at
-the terrain opacity (group-opacity semantics + a hover-repaint cache).
-Per-frame updates are pixel writes — no DOM mutations, so
-browser-extension cosmetic filtering (AdBlock's injected CSS made the
-original SVG painter unusable in prod) has nothing to re-match, and
-large segments stay smooth. Ground textures are passed as canvases
-(`TileImage.source`), never data URLs. The hover marker is appended at
-paint time rather than into the scene, so pointermove never rebuilds
-the ~1000-op list. (An SVG painter with byte-identical output lived
-behind `?painter=svg` through the A/B verification and was removed
-after parity was confirmed — it's in git history if ever needed.)
+The painter is canvas, not DOM: `scene.ts` reifies the paint order as
+a tested op list from the derived geometry (numeric `pts`/`verts`/
+`quads`, viewBox units) and `paint.ts` executes it onto three stacked
+canvases — a 2D canvas for what paints before the terrain mesh (the
+block's back walls), a WebGL canvas for the mesh (`terrainGl.ts`), and
+the main 2D canvas for everything else, with the view transform baked
+into the CTM (stroke widths/dashes stay in viewBox units). The mesh is
+one indexed draw call of already-projected vertices (no camera math in
+the shader), redrawn only when mesh, texture or view change, and its
+canvas's CSS opacity is the terrain opacity (group-opacity semantics).
+It was once ~1100 clipped `drawImage` calls per frame on the 2D canvas
+— 90% of frame time while rotating or panning. Per-frame updates are
+pixel writes — no DOM mutations, so browser-extension cosmetic
+filtering (AdBlock's injected CSS made the original SVG painter
+unusable in prod) has nothing to re-match. Ground textures are passed
+as canvases (`TileImage.source`), never data URLs. The hover marker is
+appended at paint time rather than into the scene, so pointermove never
+rebuilds the op list. No WebGL → no terrain (flat ground instead).
 
 The non-obvious bits worth knowing at the app level:
 
@@ -391,23 +394,32 @@ The non-obvious bits worth knowing at the app level:
   heightfield: `dem.ts` fetches AWS terrarium tiles (trial source, same
   as the route map's MapLibre terrain — swap the URL const once the
   self-hosted DEM archive lands) into a Mercator-uniform vertex grid
-  (~24 cells long axis) whose UVs map 1:1 onto the ground texture;
-  `terrain.ts` splits each cell into two texture-warped triangles
-  (static dilated UV clip paths + per-frame affines, yaw-quadrant
-  painter traversal) and builds block side faces that follow the DEM
-  edge profile (front/back split around the mesh). `hillshade.ts` bakes
-  a lambert shade into the texture once per texture/grid. The route is
-  re-based onto the terrain surface plus a **Float** offset (slider,
-  0–50 m, default 10; 0 is safe — the route draws on top of the mesh,
-  so a coplanar line can't be clipped, it only ghosts sooner at grazing
-  angles) so drapes/anchors stay visible — GPS elevations remain
-  the truth for stats and the hover tooltip; a **Terrain opacity**
-  slider ghosts the mesh. No route shadow in terrain mode (the
-  hillshade carries the depth cue). All four ground sources work as the
-  mesh texture; the DEM doesn't refetch on source switch or resize. DEM
-  failure falls back silently to the flat ground. `tileFadeOpacity`
-  applies only to the flat ground; terrain stays opaque edge-on (that's
-  the payoff).
+  (96 cells long axis) whose UVs map 1:1 onto the ground texture;
+  `terrain.ts` projects the vertices and builds block side faces that
+  follow the DEM edge profile (front/back split around the mesh).
+  `hillshade.ts` bakes a lambert shade into the texture once per
+  texture/grid. All four ground sources work as the mesh texture; the
+  DEM doesn't refetch on source switch or resize. DEM failure falls
+  back silently to the flat ground. `tileFadeOpacity` applies only to
+  the flat ground; terrain stays opaque edge-on (that's the payoff). No
+  route shadow in terrain mode (the hillshade carries the depth cue). A
+  **Terrain opacity** slider ghosts the mesh.
+- **The route never moves; the terrain gives way.** Hard requirement:
+  toggling terrain must not shift the route by a pixel, so the route is
+  always drawn at its GPS elevations (there are no "render points").
+  The DEM never agrees with GPS (≈ 7 m rms, up to ~25 m on the stage-9
+  climbs, more on a coarser mesh), so `conform.ts` bends the mesh
+  instead: `conformGridToRoute` solves a smooth correction field (hit
+  the route, stay smooth, fade to a uniform datum shift ~400 m away;
+  conjugate gradient, a few ms, once per grid/route) and
+  `seatGridUnderRoute` then lowers whatever still pokes above the line.
+  Result: the route rides ~1–2 m above the surface. The **Float**
+  slider (0–50 m, default 5 = visibility's clearance, the least that
+  keeps a route on level ground solid at any pitch) sinks the whole
+  terrain as one sheet. Snapping the route onto the mesh (the original
+  design) drew real climbs as dips; lifting the route off it by a
+  slope-limited offset fixed the shape but left it hovering 30 m over
+  the road — both tried, both rejected.
 - **Ridge occlusion is a GEOMETRIC MASK, never paint order.** The route
   always draws ON TOP of the mesh as full continuous polylines;
   `visibility.ts` marches the view ray per route point over the

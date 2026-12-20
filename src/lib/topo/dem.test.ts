@@ -5,6 +5,7 @@ import {
 	demEleAt,
 	demGridDims,
 	gridFromPixels,
+	demTriangleAt,
 	GRID_CELLS_LONG,
 	GRID_CELLS_MIN,
 	type DemGrid
@@ -194,5 +195,27 @@ describe('grid UV invariant', () => {
 			const u = (mx - xLeft) / (xRight - xLeft);
 			expect(u).toBeCloseTo(c / (dims.w - 1), 12);
 		}
+	});
+});
+
+describe('demTriangleAt', () => {
+	const grid = makeGrid(5, 4, BBOX, (r, c) => r * r * 30 + c * 17 + ((r + c) % 2) * 40);
+
+	it('reproduces demEleAt as a weighted sum of three vertices', () => {
+		for (let i = 0; i < 200; i++) {
+			const lat = BBOX.minLat + ((i * 0.6180339) % 1) * (BBOX.maxLat - BBOX.minLat);
+			const lon = BBOX.minLon + ((i * 0.7548776) % 1) * (BBOX.maxLon - BBOX.minLon);
+			const t = demTriangleAt(grid, lat, lon);
+			expect(t.w0 + t.w1 + t.w2).toBeCloseTo(1, 9);
+			expect(Math.min(t.w0, t.w1, t.w2)).toBeGreaterThanOrEqual(-1e-9);
+			const e = grid.ele[t.i0] * t.w0 + grid.ele[t.i1] * t.w1 + grid.ele[t.i2] * t.w2;
+			expect(e).toBeCloseTo(demEleAt(grid, lat, lon), 3);
+		}
+	});
+
+	it('clamps points outside the grid onto its edge', () => {
+		const t = demTriangleAt(grid, BBOX.maxLat + 1, BBOX.minLon - 1);
+		const e = grid.ele[t.i0] * t.w0 + grid.ele[t.i1] * t.w1 + grid.ele[t.i2] * t.w2;
+		expect(e).toBeCloseTo(grid.ele[0], 6);
 	});
 });

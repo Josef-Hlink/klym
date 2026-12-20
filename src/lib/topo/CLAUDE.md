@@ -16,19 +16,21 @@ when working *inside* this directory.
 | `projection.ts` | World → canvas math (`rotate3d`, `computeRefFrame`, `computeDimensions`, `projectLLE`, `makeProjector`) + canvas constants. |
 | `tiles.ts` | Slippy-tile coordinate math, `TILE_SOURCES`, `pickTileZoom`, `computePaddedTileBBox`, `tileFadeOpacity`, `snapshotDims`/`snapshotCamera` (vector-ground exact-fit math), the DOM-touching `buildTileImage`. |
 | `vectorTile.ts` | DOM-touching `buildVectorTileImage`: off-screen MapLibre snapshot of the Protomaps basemap, shaped as a `TileImage`. |
-| `dem.ts` | Terrarium DEM grid: `decodeTerrarium`, `demGridDims`, `gridFromPixels`, `demEleAt` (triangulated — matches the rendered mesh), `computeShade` (lambert), the DOM-touching `buildDemGrid`. |
-| `terrain.ts` | Heightfield mesh math (pure): `affineFromTriangle`, `buildClipTriangles`, `buildTerrainMesh`, `terrainDrawOrder`, `buildTerrainBlockFaces`. |
+| `dem.ts` | Terrarium DEM grid: `decodeTerrarium`, `demGridDims`, `gridFromPixels`, `demTriangleAt`/`demEleAt` (triangulated — matches the rendered mesh), `computeShade` (lambert), the DOM-touching `buildDemGrid`. |
+| `terrain.ts` | Heightfield mesh math (pure): `buildTerrainMesh` (grid vertices projected for one camera pose), `buildTerrainBlockFaces`, `pointInPolygon`. |
+| `terrainGl.ts` | DOM-touching `createTerrainGl`: the WebGL renderer for the mesh layer — one indexed draw of the pre-projected vertices, depth-buffered, mipmapped ground texture. `terrainGlSupported` gates terrain mode. |
+| `conform.ts` | Seats the terrain under the route (pure): `conformGridToRoute` (smooth correction field toward the GPS elevations, conjugate gradient), `seatGridUnderRoute` (surface never above the route), `lowerGrid` (the Float control). |
 | `visibility.ts` | Route occlusion as a geometric mask (pure): `computeVisibility` (view-ray march over the DEM: clearance margin, pitch-scaled near skip, island smoothing), `smoothVisibility`, `visibleAtDist`. |
 | `hillshade.ts` | DOM-touching `bakeHillshade`: multiplies `computeShade` over the ground texture once per texture/grid pair. |
 | `geometry.ts` | Per-frame paint-ready builders: polylines, anchor lines, drape quads, block faces, hover highlight, tile transform. All take a `Projector`; ground-touching builders take an optional `groundEleAt` sampler (default: flat `refFrame.minEle`). Output is numeric (`pts`/`verts`/`quads`, viewBox units). |
 | `scene.ts` | The paint order as data (pure): `buildScene(inputs) → SceneOp[]` reifies the layer order — including the occlusion interleave (solid runs → dots → front faces → ghost) — from the component's derived builder outputs. Never calls a builder itself, so each derived keeps its own recompute cadence. Images are string keys (`'ground'`/`'tile'`), resolved by paint.ts. |
-| `paint.ts` | DOM-touching `renderScene`: executes SceneOps on a 2D context with the `computeViewTransform` CTM baked in (lineWidth/dash/radii stay in viewBox units, like SVG stroke widths did). Owns the offscreen terrain-mesh layer: drawn once per (mesh, view, texture) key, composited at `globalAlpha = terrainOpacity` — group-opacity semantics AND a cache (hover repaints blit instead of re-clipping ~900 triangles). |
+| `paint.ts` | DOM-touching `renderScene`: executes SceneOps onto three stacked canvases — 2D below the mesh, the WebGL mesh (terrainGl.ts), the main 2D canvas — with the `computeViewTransform` CTM baked in (lineWidth/dash/radii stay in viewBox units, like SVG stroke widths did). The mesh layer redraws only when mesh, texture or view change; its CSS opacity is the terrain opacity. |
 | `viewport.ts` | Viewport pan/zoom math: `clampViewport`, `applyZoomAtCursor`, `isZoomedOrPanned`, `refitViewport` (keep the framing across a canvas shape change), `computeViewTransform` (viewBox → device px, xMidYMid-meet semantics). |
 | `touch.ts` | Two-finger gesture math (pure): `pairFrame`, `classifyTwoFinger` (transform vs tilt, judged on the pair), `regradeTwoFinger` (the pan→tilt grace window), `pinchViewport` (pinch + midpoint pan, world point under the fingers pinned), `twistYaw`. |
 
 Each pure module has a co-located `*.test.ts`. Run them with `pnpm test`.
 DOM-touching functions (`buildTileImage`, `buildVectorTileImage`,
-`buildDemGrid`, `bakeHillshade`, `renderScene`) are one per module and
+`buildDemGrid`, `bakeHillshade`, `createTerrainGl`, `renderScene`) are one per module and
 untested by policy.
 
 ## The Projector pattern
@@ -102,15 +104,18 @@ take a `ProjectCtx` and re-pack the args at every call site. Take a
   texture mapping is a trivial linear correspondence. `demEleAt` maps
   latitude through `latToTileY` accordingly; don't "simplify" it to
   linear-in-lat.
-- **Terrain texture mapping uses triangles, not quads.** Heightfield
-  cells are non-planar; two affines per cell agree exactly along shared
-  edges (linearity), so geometry can't crack. The static UV clip paths
-  are dilated ×1.03 about their centroids to close anti-aliasing seams;
-  the mesh gets ONE group-level opacity (per-triangle opacity would
-  double-darken the overlaps into visible grid lines) — that's the
-  offscreen mesh layer composited at `globalAlpha` in paint.ts.
+- **The mesh vertices reach the GPU already projected.** `buildTerrainMesh`
+  runs every grid vertex through the same `Projector` as the rest of the
+  scene; the shader only applies the 2D view transform and normalizes
+  depth. Don't move the camera math into the shader — two copies of the
+  projection will drift, and the route would no longer sit on the mesh.
+- **The route is never re-based onto the terrain.** It draws at GPS
+  elevations in every mode (toggling terrain must not move it); the
+  grid is bent and seated under it by `conform.ts` instead. Anything
+  that needs "the terrain" downstream of the fetch takes the seated
+  grid, not the raw DEM.
 - **`demEleAt` interpolates over the TRIANGULATED cell surface** (the
-  same NE–SW split the mesh draws), not bilinear — the visibility test
+  same NE–SW split terrainGl.ts indexes), not bilinear — the visibility test
   must see exactly the surface that's rendered. Don't "simplify" it.
 - **Route occlusion is `visibility.ts`'s geometric mask — never move it
   into the painter.** The route draws on top of the mesh; hidden

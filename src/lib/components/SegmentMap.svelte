@@ -14,15 +14,15 @@
 		buildTileTransform
 	} from '$lib/topo/geometry.js';
 	import { buildDemGrid, demEleAt, type DemGrid } from '$lib/topo/dem.js';
+	import { conformGridToRoute, lowerGrid, seatGridUnderRoute } from '$lib/topo/conform.js';
 	import {
-		buildClipTriangles,
 		buildTerrainBlockFaces,
 		buildTerrainMesh,
-		pointInPolygon,
-		terrainDrawOrder
+		pointInPolygon
 	} from '$lib/topo/terrain.js';
 	import { bakeHillshade } from '$lib/topo/hillshade.js';
-	import { createMeshCache, renderScene } from '$lib/topo/paint.js';
+	import { createMeshCache, disposeMeshCache, renderScene } from '$lib/topo/paint.js';
+	import { terrainGlSupported } from '$lib/topo/terrainGl.js';
 	import { buildScene, type SceneOp } from '$lib/topo/scene.js';
 	import { computeVisibility, visibleAtDist } from '$lib/topo/visibility.js';
 	import {
@@ -110,6 +110,10 @@
 
 	let wrapperEl: HTMLDivElement | null = $state(null);
 	let canvasEl: HTMLCanvasElement | null = $state(null);
+	// The two layers under the main canvas (paint.ts): what paints before
+	// the terrain mesh, and the WebGL mesh itself.
+	let belowEl: HTMLCanvasElement | null = $state(null);
+	let meshEl: HTMLCanvasElement | null = $state(null);
 
 	let yaw = $state(0);
 	let pitch = $state(0);
@@ -269,14 +273,15 @@
 	let showMap = $state(true);
 	let showAnchorLines = $state(true);
 	let showAllDrapes = $state(false);
-	// Terrain ground (DEM heightfield mesh). The route floats floatM above
-	// the terrain surface so the drapes and anchor lines stay visible.
-	// 0 m is fine: the route draws on top of the mesh, so a coplanar line
-	// can't be clipped by it (that was a painter-era artifact) — it just
-	// ghosts a little sooner at grazing angles, as a ground-level line
-	// honestly should.
+	// Terrain ground (DEM heightfield mesh). The route never moves — it is
+	// drawn at its GPS elevations with terrain on or off. floatM lowers the
+	// TERRAIN under it instead. The default equals visibility.ts CLEAR_M:
+	// the least that keeps a route on level ground solid at any camera
+	// pitch. 0 m is fine too: the route draws on top of the mesh, so a
+	// coplanar line can't be clipped by it — it just ghosts sooner at
+	// grazing angles, as a ground-level line honestly should.
 	let terrainOn = $state(true);
-	let floatM = $state(10);
+	let floatM = $state(5);
 	let terrainOpacity = $state(1);
 	let mapSource = $state<MapSource>('osm');
 	const SOURCES: MapSource[] = ['osm', 'topo', 'sat', 'proto'];
@@ -506,52 +511,48 @@
 	// ground until both catch up. DEM failure (buildDemGrid → null) lands
 	// here too.
 	const terrainActive = $derived(
-		terrainOn && showMap && !!demGrid && !!tileImage && sameBBox(demGrid.bbox, tileImage)
+		terrainOn &&
+			showMap &&
+			!!demGrid &&
+			!!tileImage &&
+			sameBBox(demGrid.bbox, tileImage) &&
+			terrainGlSupported()
 	);
 
+	// The terrain gives way to the route, never the other way round
+	// (conform.ts): once per grid/route the DEM grid is bent toward the
+	// route's GPS elevations and seated so it never rises above the line;
+	// the Float control then sinks that surface as one sheet. Everything
+	// downstream — mesh, anchors, visibility, block walls — reads
+	// terrainGrid; demGrid is only the raw fetch.
+	const seatedGrid = $derived.by(() => {
+		const g = demGrid;
+		if (!terrainActive || !g) return null;
+		return seatGridUnderRoute(conformGridToRoute(g, slicedPoints), slicedPoints);
+	});
+	const terrainGrid = $derived(seatedGrid ? lowerGrid(seatedGrid, floatM) : null);
 	// Hillshade-baked ground texture (cosmetic; sync — the texture is
 	// already a canvas). Once per texture/grid pair.
 	const groundTexture = $derived.by(() => {
-		if (terrainOn && tileImage && demGrid && sameBBox(demGrid.bbox, tileImage)) {
-			return bakeHillshade(tileImage, demGrid);
-		}
+		// seatedGrid, not terrainGrid: the float slider must not rebake.
+		if (tileImage && seatedGrid) return bakeHillshade(tileImage, seatedGrid);
 		return tileImage;
 	});
 
-	// Route points re-based onto the terrain surface + float offset. GPS
-	// elevations stay the source of truth for stats and the hover tooltip;
-	// these arrays only drive rendering. Recompute per grid/float change,
-	// not per frame.
-	const renderSliced = $derived.by(() => {
-		const g = demGrid;
-		if (!terrainActive || !g) return slicedPoints;
-		return slicedPoints.map((p) => ({ ...p, ele: demEleAt(g, p.lat, p.lon) + floatM }));
-	});
-	const renderFull = $derived.by(() => {
-		const g = demGrid;
-		if (!terrainActive || !g) return points;
-		return points.map((p) => ({ ...p, ele: demEleAt(g, p.lat, p.lon) + floatM }));
-	});
 	const groundEleAt = $derived.by(() => {
-		const g = demGrid;
+		const g = terrainGrid;
 		if (!terrainActive || !g) return undefined;
 		return (lat: number, lon: number) => demEleAt(g, lat, lon);
 	});
 
-	// Static per grid: the UV-space clip triangles. Per frame: the affine
-	// transforms. Per yaw quadrant: the painter traversal order.
-	const clipTriangles = $derived(
-		terrainActive && demGrid ? buildClipTriangles(demGrid.w - 1, demGrid.h - 1) : []
-	);
+	// Every grid vertex projected for the current camera; terrainGl.ts
+	// draws it. Recomputes per camera change, not per pan/zoom.
 	const terrainMesh = $derived(
-		terrainActive && demGrid ? buildTerrainMesh(demGrid, project) : []
-	);
-	const terrainOrder = $derived(
-		terrainActive && demGrid ? terrainDrawOrder(demGrid.w - 1, demGrid.h - 1, yaw) : []
+		terrainActive && terrainGrid ? buildTerrainMesh(terrainGrid, project) : null
 	);
 	const terrainFaces = $derived(
-		terrainActive && demGrid && refFrame
-			? buildTerrainBlockFaces(demGrid, refFrame, project, BLOCK_DEPTH_M)
+		terrainActive && terrainGrid && refFrame
+			? buildTerrainBlockFaces(terrainGrid, refFrame, project, BLOCK_DEPTH_M)
 			: []
 	);
 
@@ -563,28 +564,28 @@
 	const tileOpacity = $derived(tileFadeOpacity(pitch));
 	const blockFaces = $derived(buildBlockFaces(tileImage, refFrame, project, BLOCK_DEPTH_M));
 
-	const projectedPoints = $derived(renderSliced.map((p) => project3d(p)));
+	const projectedPoints = $derived(slicedPoints.map((p) => project3d(p)));
 
 	// Terrain occlusion: a per-point visibility mask (visibility.ts —
 	// view-ray march over the DEM, conservative + smoothed). The route
 	// still draws ON TOP of the mesh; hidden stretches are simply omitted
 	// (no ghost). Recomputes per camera change, not per hover.
 	const visMask = $derived.by(() => {
-		const g = demGrid;
+		const g = terrainGrid;
 		if (!terrainActive || !g) return null;
-		return computeVisibility(renderSliced, g, { yaw, pitch, zExaggeration });
+		return computeVisibility(slicedPoints, g, { yaw, pitch, zExaggeration });
 	});
 	const visibleAt = $derived.by(() => {
 		const mask = visMask;
 		if (!mask) return undefined;
-		const pts = renderSliced;
+		const pts = slicedPoints;
 		return (distM: number) => visibleAtDist(pts, mask, distM);
 	});
 
-	const shadowPoints = $derived(buildShadowPoints(renderSliced, refFrame, project, groundEleAt));
+	const shadowPoints = $derived(buildShadowPoints(slicedPoints, refFrame, project, groundEleAt));
 	const anchorLines = $derived(
 		buildAnchorLines(
-			renderFull,
+			points,
 			startDistM,
 			endDistM,
 			refFrame,
@@ -595,10 +596,10 @@
 		)
 	);
 	const boundaryAnchors = $derived(
-		buildBoundaryAnchors(renderFull, bins, refFrame, project, theme, groundEleAt, visibleAt)
+		buildBoundaryAnchors(points, bins, refFrame, project, theme, groundEleAt, visibleAt)
 	);
 	const polylines = $derived(
-		buildPolylineRuns(renderSliced, projectedPoints, bins, refFrame, theme, visMask ?? undefined)
+		buildPolylineRuns(slicedPoints, projectedPoints, bins, refFrame, theme, visMask ?? undefined)
 	);
 	// Route points whose screen position falls on a FRONT block wall. The
 	// walls aren't terrain, so the visibility mask can't know about them —
@@ -626,7 +627,7 @@
 			(h, i) => h || (hidden[i - 1] ?? false) || (hidden[i + 1] ?? false)
 		);
 		if (!include.some(Boolean)) return [];
-		return buildPolylineRuns(renderSliced, projectedPoints, bins, refFrame, theme, include);
+		return buildPolylineRuns(slicedPoints, projectedPoints, bins, refFrame, theme, include);
 	});
 
 	const startEnd = $derived.by(() => {
@@ -641,8 +642,8 @@
 		buildHoverHighlight(
 			externalHoverDistM,
 			bins,
-			renderFull,
-			renderSliced,
+			points,
+			slicedPoints,
 			refFrame,
 			project,
 			theme,
@@ -651,7 +652,7 @@
 	);
 	const allDrapes = $derived(
 		showAllDrapes
-			? buildAllDrapes(bins, renderFull, renderSliced, refFrame, project, theme, groundEleAt)
+			? buildAllDrapes(bins, points, slicedPoints, refFrame, project, theme, groundEleAt)
 			: []
 	);
 
@@ -697,9 +698,7 @@
 			tileOpacity,
 			hasTileImage: !!tileImage,
 			tileTransform,
-			clipTriangles,
 			terrainMesh,
-			terrainOrder,
 			terrainFaces,
 			blockFaces,
 			shadow: shadowPoints,
@@ -735,9 +734,9 @@
 
 	function hoverMarkerOp(): SceneOp | null {
 		if (!hoverInfo) return null;
-		// renderFull, not points: the dot must ride the terrain-displaced
+		// points, not points: the dot must ride the terrain-displaced
 		// route. The tooltip keeps GPS elevation from `points`.
-		const ip = findPointAtDistance(renderFull, hoverInfo.distM);
+		const ip = findPointAtDistance(points, hoverInfo.distM);
 		const [hx, hy] = project(ip.lat, ip.lon, ip.ele);
 		return {
 			kind: 'circle',
@@ -764,11 +763,9 @@
 		if (canvas.height !== devH) canvas.height = devH;
 		const view = computeViewTransform(viewport, dimensions, cssW, cssH, dpr);
 		if (!view) return;
-		const ctx = canvas.getContext('2d');
-		if (!ctx) return;
 		const marker = hoverMarkerOp();
 		renderScene(
-			ctx,
+			{ main: canvas, below: belowEl, mesh: meshEl },
 			marker ? [...sceneOps, marker] : sceneOps,
 			view,
 			{ ground: groundTexture?.source, tile: tileImage?.source },
@@ -1235,6 +1232,7 @@
 		cancelToggleAnim();
 		if (repaintFrame !== null) cancelAnimationFrame(repaintFrame);
 		dprCleanup?.();
+		disposeMeshCache(meshCache);
 		document.body.style.cursor = '';
 	});
 
@@ -1256,13 +1254,21 @@
 	onpointerup={onTouchEnd}
 	onpointercancel={onTouchEnd}
 >
-	<!-- The painter: one bitmap, repainted per frame from the scene ops
-	     (paint order lives in scene.ts, locked by its tests). CSS
-	     aspect-ratio gives the element its data-derived intrinsic aspect;
-	     the backing store is sized in paint() (CSS px × devicePixelRatio). -->
+	<!-- The painter: three stacked bitmaps, repainted per frame from the
+	     scene ops (paint order lives in scene.ts, locked by its tests):
+	     what sits behind the terrain mesh, the WebGL mesh, and the main
+	     canvas with everything else — the only one in the layout flow. CSS
+	     aspect-ratio gives it its data-derived intrinsic aspect; backing
+	     stores are sized in paint() (CSS px × devicePixelRatio). -->
+	<canvas bind:this={belowEl} class="pointer-events-none absolute inset-0 h-full w-full"></canvas>
+	<canvas
+		bind:this={meshEl}
+		class="pointer-events-none absolute inset-0 h-full w-full"
+		style="visibility: hidden"
+	></canvas>
 	<canvas
 		bind:this={canvasEl}
-		class="block w-full"
+		class="relative block w-full"
 		class:h-full={!!boxHeight}
 		style:aspect-ratio={boxHeight ? undefined : `${dimensions.W} / ${dimensions.H}`}
 	></canvas>

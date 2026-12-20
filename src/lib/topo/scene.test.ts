@@ -8,19 +8,18 @@ import type {
 	PolylineRun
 } from './geometry.js';
 import { buildScene, type SceneInputs, type SceneOp } from './scene.js';
-import type { ClipTriangle, TerrainFace, TriTransform } from './terrain.js';
+import type { TerrainFace, TerrainMesh } from './terrain.js';
 
 // Minimal fixtures — the scene builder never inspects coordinates, only
 // counts/flags, so tiny synthetic shapes are enough.
 const P = (x: number, y: number): [number, number] => [x, y];
-const IDENT: TriTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-
-const clipTriangles: ClipTriangle[] = [
-	[P(0, 0), P(1, 0), P(0, 1)],
-	[P(1, 0), P(1, 1), P(0, 1)]
-];
-const terrainMesh: (TriTransform | null)[] = [IDENT, IDENT];
-const terrainOrder = [0, 1];
+const terrainMesh: TerrainMesh = {
+	w: 2,
+	h: 2,
+	positions: new Float32Array(12),
+	depthMin: 0,
+	depthMax: 1
+};
 
 const face = (isFront: boolean, depth: number): TerrainFace => ({
 	verts: [P(0, 0), P(1, 0), P(1, 1)],
@@ -69,9 +68,7 @@ const baseInputs: SceneInputs = {
 	tileOpacity: 1,
 	hasTileImage: true,
 	tileTransform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
-	clipTriangles: [],
-	terrainMesh: [],
-	terrainOrder: [],
+	terrainMesh: null,
 	terrainFaces: [],
 	blockFaces,
 	shadow,
@@ -90,9 +87,7 @@ const terrainInputs: SceneInputs = {
 	terrainActive: true,
 	hasGroundTexture: true,
 	terrainOpacity: 0.7,
-	clipTriangles,
 	terrainMesh,
-	terrainOrder,
 	terrainFaces,
 	ghostPolylines: [run('#333')]
 };
@@ -177,12 +172,10 @@ describe('buildScene — terrain mode (the occlusion interleave)', () => {
 		expect(buildScene(terrainInputs).some((o) => o.kind === 'image')).toBe(false);
 	});
 
-	it('mesh op passes triangles/clips/order through by reference at terrainOpacity', () => {
+	it('mesh op passes the mesh through by reference at terrainOpacity', () => {
 		const ops = buildScene(terrainInputs);
 		const mesh = ops.find((o) => o.kind === 'mesh')!;
-		expect(mesh.kind === 'mesh' && mesh.triangles).toBe(terrainMesh);
-		expect(mesh.kind === 'mesh' && mesh.clips).toBe(clipTriangles);
-		expect(mesh.kind === 'mesh' && mesh.order).toBe(terrainOrder);
+		expect(mesh.kind === 'mesh' && mesh.mesh).toBe(terrainMesh);
 		expect(mesh.kind === 'mesh' && mesh.opacity).toBe(0.7);
 		expect(mesh.kind === 'mesh' && mesh.image).toBe('ground');
 	});

@@ -26,7 +26,7 @@ import type {
 	TileTransform
 } from './geometry.js';
 import type { Projected } from './projection.js';
-import type { ClipTriangle, TerrainFace, TriTransform } from './terrain.js';
+import type { TerrainFace, TerrainMesh } from './terrain.js';
 
 type Pt = readonly [number, number];
 
@@ -43,14 +43,12 @@ export type SceneOp =
 	  }
 	| {
 			// The whole terrain mesh as ONE op: the executor draws it to an
-			// offscreen layer and composites at `opacity` (group-opacity
-			// semantics — per-triangle alpha would double-darken the dilated
-			// seam overlaps into grid lines).
+			// offscreen WebGL layer and composites at `opacity` (group-opacity
+			// semantics — the mesh ghosts as one sheet, hidden slopes stay
+			// hidden behind the near ones).
 			kind: 'mesh';
 			image: 'ground';
-			triangles: readonly (TriTransform | null)[];
-			clips: readonly ClipTriangle[];
-			order: readonly number[];
+			mesh: TerrainMesh;
 			opacity: number;
 	  }
 	| { kind: 'image'; image: 'tile'; m: TileTransform; opacity: number }
@@ -91,9 +89,7 @@ export type SceneInputs = {
 	tileOpacity: number;
 	hasTileImage: boolean;
 	tileTransform: TileTransform | null;
-	clipTriangles: readonly ClipTriangle[];
-	terrainMesh: readonly (TriTransform | null)[];
-	terrainOrder: readonly number[];
+	terrainMesh: TerrainMesh | null;
 	terrainFaces: readonly TerrainFace[];
 	blockFaces: readonly BlockFace[];
 	// Route + furniture
@@ -131,14 +127,14 @@ export function buildScene(s: SceneInputs): SceneOp[] {
 		for (const face of s.terrainFaces) {
 			if (!face.isFront) out.push(facePolygon(face, s.terrainOpacity));
 		}
-		out.push({
-			kind: 'mesh',
-			image: 'ground',
-			triangles: s.terrainMesh,
-			clips: s.clipTriangles,
-			order: s.terrainOrder,
-			opacity: s.terrainOpacity
-		});
+		if (s.terrainMesh) {
+			out.push({
+				kind: 'mesh',
+				image: 'ground',
+				mesh: s.terrainMesh,
+				opacity: s.terrainOpacity
+			});
+		}
 	} else {
 		if (s.showMap && s.blockFaces.length > 0 && s.tileOpacity > 0.01) {
 			for (const face of s.blockFaces) out.push(facePolygon(face, s.tileOpacity));
