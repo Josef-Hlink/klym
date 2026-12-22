@@ -26,11 +26,11 @@ if (commitTimeSec) {
 	)}:${p(d.getUTCMinutes())} UTC`;
 }
 
-// The dev server's reach is settable, so a zone on maria can put it behind
-// caddy (listen past loopback, accept the zone's hostnames, HMR back through
-// 443). Unset, everything stays on loopback. The settings come from the repo's
-// .env (the same file the server reads), with the process environment taking
-// precedence.
+// The dev server's reach is settable, so a dev container can put it behind a
+// reverse proxy (listen past loopback, accept the proxy's hostnames, HMR back
+// through 443). Unset, everything stays on loopback. The settings come from the
+// repo's .env (the same file the server reads), with the process environment
+// taking precedence.
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), 'KLYM_');
 	const hmrClientPort = Number(env.KLYM_HMR_CLIENT_PORT);
@@ -43,7 +43,7 @@ export default defineConfig(({ mode }) => {
 		server: {
 			// Explicit IPv4 by default: `localhost` can bind ::1-only depending on
 			// resolver order, and the Connect IQ simulator (garmin/) fetches
-			// 127.0.0.1 (which 0.0.0.0 in a zone still serves).
+			// 127.0.0.1 (which 0.0.0.0 in a container still serves).
 			host: env.KLYM_WEB_HOST ?? '127.0.0.1',
 			port: 1047,
 			strictPort: true,

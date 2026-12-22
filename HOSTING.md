@@ -316,8 +316,9 @@ rotate the token in the env file if it ever leaks.
 
 ## Not in scope (yet)
 
-- **Strava sign-in / route import** — the next milestone. OAuth needs exactly
-  the stable HTTPS callback URL this setup gives you (`origin`). Note Strava
-  caps new apps to a single athlete (you) until you pass their app review.
-- **Persistence across restarts** — deliberately omitted; revisit if you ever
-  want logged-in users to keep their work.
+- **Strava sign-in / route import** — planned, after browse climbs. OAuth
+  needs exactly the stable HTTPS callback URL this setup gives you (`origin`).
+  Note Strava caps new apps to a single athlete (you) until you pass their app
+  review.
+- **Accounts** — routes survive restarts in postgres, but they hang on the
+  anonymous `klym_sid` cookie: a visitor who clears it loses access to them.

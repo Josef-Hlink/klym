@@ -3,7 +3,7 @@
 Connect IQ data field for the Edge 540. Setup, build targets and the
 fetch-once behaviour are in `README.md`. The web side is `src/lib/garmin.ts`,
 `src/lib/server/garmin.ts` and `/api/garmin/current`. Installed on the device
-through the Connect IQ store, and parked.
+through the Connect IQ store.
 
 - **Never compile in a secret or the server URL.** Store binaries are public:
   both are Connect IQ app settings. Only simulator builds bake overrides into

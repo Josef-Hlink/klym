@@ -58,9 +58,9 @@
             pnpmDeps = pkgs.fetchPnpmDeps {
               inherit (finalAttrs) pname version src;
               fetcherVersion = 3;
-              # There is no darwin package output, so this builds on the remote
-              # linux builder (ssh-ng://nixbuilder@esther) — `nix build
-              # .#packages.x86_64-linux.default` from the laptop is enough.
+              # There is no darwin package output, so on a Mac this builds on a
+              # remote linux builder: `nix build
+              # .#packages.x86_64-linux.default` is enough.
               hash = "sha256-Y8J5Mkyla9nQz/zs4m35hMVlTIfAslaVyCANPhvH41k=";
             };
 
@@ -180,9 +180,8 @@
                 libpq `?host=/path` spelling: it is what psql and pg_dump take,
                 and src/lib/server/db.ts translates it for the driver.
 
-                The database and role are declared on the host (for esther, in
-                dotfiles hosts/esther/postgres.nix); this module does not create
-                them.
+                The database and role are declared in the host's own
+                configuration; this module does not create them.
               '';
             };
 

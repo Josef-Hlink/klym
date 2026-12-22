@@ -103,7 +103,8 @@ module — see [HOSTING.md](./HOSTING.md).
 
 MIT. See [LICENSE](./LICENSE).
 
-The bundled Tour de France 2026 stage traces (`src/lib/server/tdf-2026/`,
-sourced from [cyclingstage.com](https://www.cyclingstage.com/)) are included
-as example data only; the route data belongs to its respective owners and is
-not covered by the MIT license.
+The bundled Tour de France 2026 and Vuelta a España 2026 stage traces
+(`src/lib/server/tdf-2026/` and `src/lib/server/vuelta-2026/`, sourced from
+[cyclingstage.com](https://www.cyclingstage.com/)) are included as example data
+only; the route data belongs to its respective owners and is not covered by the
+MIT license.

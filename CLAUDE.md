@@ -92,7 +92,20 @@ Subsystem notes sit beside the code:
   ~57 km.
 - The traces belong to their owners and aren't covered by the MIT license.
 
-## Next (planned): Strava sign-in and import
+## Next (planned): browse climbs (M14)
+
+Pan the map and climbs appear; a click opens the explore view. In phases:
+
+1. A `/browse` page with OpenStreetMap `mountain_pass=yes` markers via Overpass
+   (ODbL: attribution required).
+2. Click a pass → route valley to pass (prototype on OpenRouteService, then
+   self-hosted BRouter) → `detectClimbs` → explore view.
+3. A precomputed climb database, starting with the Alps.
+
+Strava segments can't be the source: the API terms only allow showing them to
+the signed-in athlete.
+
+## After that: Strava sign-in and import
 
 OAuth2, callback on `https://klym.hlink.dev`. Routes via
 `/routes/{id}/export_gpx` reuse `parseGpx`; activities via
